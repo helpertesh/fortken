@@ -231,6 +231,9 @@
       tab.addEventListener('click', function () {
         select(tab);
         history.replaceState(null, '', '#' + panelOf(tab).dataset.hash);
+        // Scroll to the division heading and its first service so the switch is noticed.
+        panelOf(tab).querySelector('.svc-panel-head')
+          .scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
       });
       tab.addEventListener('keydown', function (e) {
         var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;

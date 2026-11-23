@@ -700,18 +700,23 @@ body:has(.wa-float) .footer-base { padding-bottom: 92px; }
 /* Video first: compact so the whole player is on screen as soon as the page opens. */
 .video-top { padding-block: clamp(28px, 4vw, 48px) clamp(40px, 5vw, 64px); }
 .video-top h2 { font-size: clamp(1.9rem, 1.4rem + 2vw, 3rem); }
+/* Small pill in the top-left corner: clear of the captions and the player's controls at the bottom
+   (the KF logo badge sits top-right). On phones it becomes a round speaker icon. */
 .sound-btn {
-  position: absolute; left: 18px; bottom: 34px; z-index: 2;
-  display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 20px;
+  position: absolute; left: 12px; top: 12px; z-index: 2;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px 5px 10px;
   border: 0; border-radius: 999px; background: var(--gold-field); color: var(--purple-950);
-  font: inherit; font-weight: 800; cursor: pointer;
-  box-shadow: 0 12px 26px -10px rgba(0, 0, 0, 0.55);
-  animation: sound-pulse 2s ease-in-out infinite;
+  font: inherit; font-size: 0.8rem; font-weight: 800; cursor: pointer;
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.6);
+  animation: sound-pulse 2.4s ease-in-out infinite;
 }
-.sound-btn svg { width: 22px; height: 22px; }
+.sound-btn svg { width: 16px; height: 16px; flex: none; }
 .sound-btn:hover { filter: brightness(1.05); }
-@keyframes sound-pulse { 50% { box-shadow: 0 0 0 10px rgba(212, 175, 90, 0.25), 0 12px 26px -10px rgba(0, 0, 0, 0.55); } }
-@media (max-width: 560px) { .sound-btn { left: 10px; bottom: 26px; min-height: 42px; padding: 8px 14px; font-size: 0.88rem; } }
+@keyframes sound-pulse { 50% { box-shadow: 0 0 0 6px rgba(212, 175, 90, 0.28), 0 6px 16px -8px rgba(0, 0, 0, 0.6); } }
+@media (max-width: 560px) {
+  .sound-btn { left: 8px; top: 8px; width: 32px; min-height: 32px; padding: 0; justify-content: center; }
+  .sound-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
 
 /* Service divisions: make it obvious which one is showing. */
 .svc-tab { position: relative; }
