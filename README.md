@@ -42,7 +42,7 @@ flask --app app run --debug        # development: reloads when code changes
 
 The first run creates the database with the current slides, services, testimonials and contact details.
 
-## What the admin can do
+## What the admin can
 
 | Section | Owner | Staff |
 |---|---|---|
