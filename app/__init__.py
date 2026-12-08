@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from .db import database_url
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -38,6 +40,7 @@ def create_app(test_config=None):
     app.config.update(
         SECRET_KEY=_secret_key(instance_dir),
         DATABASE=os.environ.get("DATABASE_PATH", str(instance_dir / "fortken.db")),
+        DATABASE_URL=database_url(),  # PostgreSQL when set, e.g. on Railway
         UPLOAD_FOLDER=str(BASE_DIR / "static" / "uploads"),
         MAX_CONTENT_LENGTH=10 * 1024 * 1024,
         PRODUCTION=production,

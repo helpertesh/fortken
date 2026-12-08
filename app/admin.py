@@ -1,7 +1,6 @@
 """Admin panel. Owners can edit everything; staff can only work on enquiries."""
 import csv
 import io
-import sqlite3
 from datetime import datetime
 
 from flask import (Blueprint, Response, abort, flash, g, redirect, render_template, request, session,
@@ -11,6 +10,7 @@ from werkzeug.security import check_password_hash
 
 from . import auth, content, enquiries, images
 from .auth import login_required, owner_required
+from .db import IntegrityError
 from .security import RateLimiter, check_csrf
 from .templating import local_time
 
@@ -511,7 +511,7 @@ def user_create():
         return _back("admin.users")
     try:
         auth.create_user(name, email, password, role)
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         flash(f"An account for {email} already exists.", "error")
         return _back("admin.users")
     flash(f"Account created for {name}. Share the password with them privately.", "success")

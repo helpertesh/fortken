@@ -1,8 +1,14 @@
-"""SQLite connection, schema and first-run content."""
+"""Database connection, schema and first-run content.
+
+Uses PostgreSQL when DATABASE_URL is set (Railway and other hosts), otherwise a local SQLite file.
+The rest of the app writes SQLite-style SQL with ? placeholders; PgConnection translates it.
+"""
+import os
 import re
 import secrets
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 
 from flask import current_app, g
@@ -133,12 +139,130 @@ SEED_TESTIMONIALS = [
 ]
 
 
+NOW_PG = "to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')"
+MONTH_START_PG = "to_char(date_trunc('month', now() at time zone 'utc'), 'YYYY-MM-DD')"
+
+
+def database_url():
+    url = os.environ.get("DATABASE_URL", "").strip()
+    return url if url.startswith(("postgres://", "postgresql://")) else ""
+
+
+try:
+    import psycopg
+    IntegrityError = (sqlite3.IntegrityError, psycopg.errors.IntegrityError)
+except ImportError:  # SQLite-only installs
+    psycopg = None
+    IntegrityError = sqlite3.IntegrityError
+
+
+class Row:
+    """Like sqlite3.Row: row["name"], row[0], dict(row) all work."""
+    __slots__ = ("_names", "_values")
+
+    def __init__(self, names, values):
+        self._names, self._values = names, tuple(values)
+
+    def keys(self):
+        return list(self._names)
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        return self._values[self._names.index(key)]
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+
+def _row_factory(cursor):
+    names = [c.name for c in cursor.description or []]
+    return lambda values: Row(names, values)
+
+
+def _to_pg(sql):
+    sql = sql.replace("datetime('now')", NOW_PG).replace("date('now', 'start of month')", MONTH_START_PG)
+    sql = re.sub(r"\bLIKE\b", "ILIKE", sql)  # SQLite LIKE ignores case
+    if sql.lstrip().upper().startswith("INSERT OR IGNORE"):
+        sql = sql.replace("INSERT OR IGNORE", "INSERT", 1) + " ON CONFLICT DO NOTHING"
+    return sql
+
+
+class _PgCursor:
+    def __init__(self, cur, lastrowid=None):
+        self._cur, self.lastrowid = cur, lastrowid
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def __iter__(self):
+        return iter(self._cur.fetchall())
+
+
+class PgConnection:
+    """The small part of the sqlite3 connection API the app uses, on top of psycopg."""
+
+    def __init__(self, url):
+        self._conn = psycopg.connect(url, row_factory=_row_factory)
+
+    def _run(self, fn):
+        try:
+            return fn()
+        except Exception:
+            self._conn.rollback()  # a failed statement would otherwise block the rest of the request
+            raise
+
+    def execute(self, sql, params=()):
+        sql = _to_pg(sql)
+        params = list(params)
+        returning = sql.lstrip().upper().startswith("INSERT") and " INTO SETTINGS" not in sql.upper() \
+            and "RETURNING" not in sql.upper() and "ON CONFLICT" not in sql.upper()
+        if returning:
+            sql += " RETURNING id"
+
+        def go():
+            cur = self._conn.cursor()
+            if params:
+                cur.execute(sql.replace("%", "%%").replace("?", "%s"), params)
+            else:
+                cur.execute(sql)
+            return _PgCursor(cur, cur.fetchone()[0] if returning else None)
+        return self._run(go)
+
+    def executemany(self, sql, seq):
+        sql = _to_pg(sql).replace("%", "%%").replace("?", "%s")
+        self._run(lambda: self._conn.cursor().executemany(sql, [list(p) for p in seq]))
+
+    def executescript(self, sql):
+        self._run(lambda: self._conn.execute(sql))
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(current_app.config["DATABASE"])
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        url = current_app.config.get("DATABASE_URL")
+        if url:
+            g.db = PgConnection(url)
+        else:
+            g.db = sqlite3.connect(current_app.config["DATABASE"])
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
+
+
+def using_postgres():
+    return bool(current_app.config.get("DATABASE_URL"))
 
 
 def close_db(_exc=None):
@@ -186,6 +310,10 @@ def slugify(title, taken=()):
 
 
 def _add_columns(db):
+    if using_postgres():
+        for name, spec in SERVICE_COLUMNS.items():
+            db.execute(f"ALTER TABLE services ADD COLUMN IF NOT EXISTS {name} {spec}")
+        return
     existing = {row["name"] for row in db.execute("PRAGMA table_info(services)")}
     for name, spec in SERVICE_COLUMNS.items():
         if name not in existing:
@@ -288,16 +416,56 @@ def _hide_general_supplies(db):
     db.execute("INSERT INTO settings (key, value) VALUES ('content_v4', '1')")
 
 
+def pg_schema():
+    return (SCHEMA.replace("INTEGER PRIMARY KEY", "SERIAL PRIMARY KEY")
+            .replace(" COLLATE NOCASE", "").replace("(datetime('now'))", f"({NOW_PG})"))
+
+
+def _admin_from_env(db):
+    """Create the first owner from ADMIN_EMAIL / ADMIN_PASSWORD (and optional ADMIN_NAME) if that
+    account doesn't exist yet. Hosts like Railway have no terminal for `flask create-admin`.
+    An existing account is left alone, so a password changed in the admin panel is kept."""
+    from . import auth
+
+    env = os.environ
+    email = (env.get("ADMIN_EMAIL") or env.get("ADMIN_USERNAME") or env.get("ADMIN_USER") or "").strip().lower()
+    password = env.get("ADMIN_PASSWORD") or env.get("ADMIN_PASS") or ""
+    if not email and not password:
+        return
+    if not email or not password:
+        print("ADMIN SETUP: set both ADMIN_EMAIL and ADMIN_PASSWORD to create the admin account.", file=sys.stderr, flush=True)
+        return
+    if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+        return
+    problem = auth.password_problem(password)
+    if problem:
+        print(f"ADMIN SETUP: admin account NOT created. {problem}", file=sys.stderr, flush=True)
+        return
+    name = (env.get("ADMIN_NAME") or "Owner").strip()
+    db.execute("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'owner')",
+               (name, email, auth.generate_password_hash(password)))
+    print(f"ADMIN SETUP: created owner account {email}. Sign in at /admin", file=sys.stderr, flush=True)
+
+
 def init_app(app):
     app.teardown_appcontext(close_db)
     with app.app_context():
         db = get_db()
-        db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(SCHEMA)
+        if using_postgres():
+            db.execute("SELECT pg_advisory_lock(4041)")  # one worker sets up the tables at a time
+            db.executescript(pg_schema())
+        else:
+            db.execute("PRAGMA journal_mode = WAL")
+            db.executescript(SCHEMA)
         _add_columns(db)
         _seed(db)
         _service_pages_update(db)
         _fill_slugs(db)
         _hibiscus_project(db)
         _hide_general_supplies(db)
+        _admin_from_env(db)
         db.commit()
+        if using_postgres():
+            db.execute("SELECT pg_advisory_unlock(4041)")
+            db.commit()
+        close_db()

@@ -1,9 +1,8 @@
 """Command line: `flask --app app create-admin` makes the first owner account."""
-import sqlite3
-
 import click
 
 from . import auth
+from .db import IntegrityError
 
 
 @click.command("create-admin")
@@ -18,7 +17,7 @@ def create_admin(name, email, password, role):
         raise click.ClickException(problem)
     try:
         auth.create_user(name.strip(), email, password, role)
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         raise click.ClickException(f"An account for {email} already exists.")
     click.echo(f"Created {role} account for {email}. Sign in at /admin")
 
