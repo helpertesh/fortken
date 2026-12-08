@@ -1,6 +1,8 @@
 """Email notifications. Sent on a background thread so the visitor isn't kept waiting.
 
-Two ways to send:
+Ways to send, first one configured wins:
+- Brevo (BREVO_API_KEY + MAIL_FROM) or Resend (RESEND_API_KEY + MAIL_FROM): email services with an
+  HTTPS API, so they work on Railway's Free/Hobby plans, where SMTP is blocked.
 - Gmail API (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN): sends from the company Gmail
   over HTTPS. Use this on hosts that block SMTP, such as Railway's Free/Hobby plans.
 - SMTP (SMTP_HOST and friends).
@@ -16,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 from flask import current_app, url_for
 
@@ -63,6 +66,36 @@ def _deliver_gmail(gm, msg):
         log.exception("Could not send email %r to %s via Gmail", msg["Subject"], msg["To"])
 
 
+def _post_json(url, payload, headers):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": "kf4fortken-website/1.0", **headers})
+    urllib.request.urlopen(req, timeout=20).close()
+
+
+def _deliver_api(provider, key, sender, to, subject, body, reply_to):
+    name, address = parseaddr(sender)
+    name = name or "KF 4Fortken Holdings Ltd"
+    try:
+        if provider == "Brevo":
+            payload = {"sender": {"name": name, "email": address}, "to": [{"email": to}],
+                       "subject": subject, "textContent": body}
+            if reply_to:
+                payload["replyTo"] = {"email": reply_to}
+            _post_json("https://api.brevo.com/v3/smtp/email", payload, {"api-key": key})
+        else:
+            payload = {"from": f"{name} <{address}>", "to": [to], "subject": subject, "text": body}
+            if reply_to:
+                payload["reply_to"] = reply_to
+            _post_json("https://api.resend.com/emails", payload, {"Authorization": f"Bearer {key}"})
+        log.warning("Email sent via %s: %r to %s", provider, subject, to)
+    except urllib.error.HTTPError as err:
+        log.error("Could not send email %r to %s via %s: %s %s", subject, to, provider,
+                  err.code, err.read().decode(errors="replace")[:500])
+    except Exception:
+        log.exception("Could not send email %r to %s via %s", subject, to, provider)
+
+
 def _deliver(cfg, msg):
     try:
         if cfg["SMTP_PORT"] == 465:
@@ -80,6 +113,17 @@ def _deliver(cfg, msg):
 
 def send(to, subject, body, reply_to=None):
     cfg = current_app.config
+    for provider, var in (("Brevo", "BREVO_API_KEY"), ("Resend", "RESEND_API_KEY")):
+        key = os.environ.get(var, "").strip()
+        if not key:
+            continue
+        sender = cfg["MAIL_FROM"]
+        if "@" not in parseaddr(sender)[1]:
+            log.error("Email not sent: set MAIL_FROM (e.g. KF 4Fortken <4fortken@gmail.com>) to use %s.", provider)
+            return
+        threading.Thread(target=_deliver_api, args=(provider, key, sender, to, subject, body, reply_to),
+                         daemon=True).start()
+        return
     gmail = _gmail_config()
     if not gmail and not cfg["SMTP_HOST"]:
         log.warning("Email not configured. Would have sent %r to %s", subject, to)
